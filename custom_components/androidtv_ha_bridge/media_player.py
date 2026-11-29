@@ -100,12 +100,12 @@ class BridgeMediaPlayer(BridgeEntity, MediaPlayerEntity):
 
     @property
     def source(self) -> str | None:
-        """The current app; sources are the TV's launchable apps."""
-        return self.app_name
+        """The current app, by its `source_list` label when it's launchable."""
+        return self._client.apps.get(self.app_id) or self.app_name
 
     @property
     def source_list(self) -> list[str] | None:
-        return sorted({a["name"] for a in self._client.apps}, key=str.casefold) or None
+        return sorted(self._client.apps.values(), key=str.casefold) or None
 
     @property
     def media_duration(self) -> int | None:
@@ -230,8 +230,8 @@ class BridgeMediaPlayer(BridgeEntity, MediaPlayerEntity):
         await self._client.async_send("wake")
 
     async def async_select_source(self, source: str) -> None:
-        """Launch an app by the name it has in `source_list`."""
-        package = next((a["package"] for a in self._client.apps if a["name"] == source), None)
+        """Launch an app by its `source_list` label."""
+        package = next((p for p, label in self._client.apps.items() if label == source), None)
         if package is None:
             raise ServiceValidationError(f"No app named {source!r} on this TV")
         await self._client.async_send("launch", package=package)

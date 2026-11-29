@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from collections.abc import Callable
 
 import aiohttp
@@ -99,9 +100,11 @@ class BridgeClient:
         self._listeners: list[Callable[[], None]] = []
         self.state: dict = {}
         self.available = False
-        # Launchable apps ([{package, name}] from /api/apps), fetched on connect and again when an
-        # app nobody has seen comes to the front (a new install).
-        self.apps: list[dict] = []
+        # Launchable apps from /api/apps as {package: label}, fetched on connect and again once
+        # for each foreground package missing from it (a new install). A label is the app's
+        # name, with its package appended when two apps share that name.
+        self.apps: dict[str, str] = {}
+        self._apps_sought: set[str] = set()
         self._apps_task: asyncio.Task | None = None
 
     @property
@@ -185,7 +188,11 @@ class BridgeClient:
                             except ValueError:
                                 continue
                             package = (self.state.get("app") or {}).get("package")
-                            if package and self.apps and all(a["package"] != package for a in self.apps):
+                            # Once per package: the home screen and background sessions never appear.
+                            if package and self.apps and package not in self.apps and (
+                                package not in self._apps_sought
+                            ):
+                                self._apps_sought.add(package)
                                 self._refresh_apps()
                             # Re-broadcast the full document on the HA event bus so a
                             # separate integration can map it without touching our entities.
@@ -262,9 +269,15 @@ class BridgeClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             _LOGGER.debug("Bridge %s app list failed: %s", self.device_id, err)
             return
-        if isinstance(apps, list):
-            self.apps = [a for a in apps if isinstance(a, dict) and a.get("package") and a.get("name")]
-            self._notify()
+        if not isinstance(apps, list):
+            return
+        apps = [a for a in apps if isinstance(a, dict) and a.get("package") and a.get("name")]
+        names = Counter(a["name"] for a in apps)
+        self.apps = {
+            a["package"]: a["name"] if names[a["name"]] == 1 else f"{a['name']} ({a['package']})"
+            for a in apps
+        }
+        self._notify()
 
     async def async_send(self, action: str, **extra) -> None:
         """Send a control command — over the open socket first, HTTP as fallback."""
